@@ -62,3 +62,7 @@ This installs a development version that updates as you edit. Run `npm test` and
 ## Privacy
 
 Oratiq has no server. Speech is recognised on the iPhone where the language supports it. Otherwise iOS sends the sound to Apple.
+
+## Licence
+
+You can build, use, change and share Oratiq for noncommercial purposes, under the [PolyForm Noncommercial License 1.0.0](LICENSE.md). Selling it, or using it for commercial work, needs permission from the author.
