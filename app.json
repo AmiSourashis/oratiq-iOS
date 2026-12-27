@@ -3,6 +3,9 @@
     "name": "Oratiq",
     "slug": "oratiq",
     "version": "1.0.0",
+    "platforms": [
+      "ios"
+    ],
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "dark",
@@ -14,20 +17,6 @@
         "NSMicrophoneUsageDescription": "Oratiq uses the microphone to record sound and follow your script as you speak.",
         "NSSpeechRecognitionUsageDescription": "Oratiq uses speech recognition to scroll your script as you read."
       }
-    },
-    "android": {
-      "adaptiveIcon": {
-        "backgroundColor": "#E6F4FE",
-        "foregroundImage": "./assets/android-icon-foreground.png",
-        "backgroundImage": "./assets/android-icon-background.png",
-        "monochromeImage": "./assets/android-icon-monochrome.png"
-      },
-      "predictiveBackGestureEnabled": false,
-      "package": "com.teleprompter.prototype",
-      "permissions": [
-        "android.permission.CAMERA",
-        "android.permission.RECORD_AUDIO"
-      ]
     },
     "plugins": [
       "expo-dev-client",
