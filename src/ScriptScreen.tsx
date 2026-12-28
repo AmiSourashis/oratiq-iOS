@@ -1,13 +1,21 @@
 import { useEffect, useRef, useState } from 'react'
 import { Keyboard, KeyboardAvoidingView, Platform, Pressable, StyleSheet, Text, TextInput, type TextInputInstance, View } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
+import type { Place } from './boxPlace'
 import { LANGUAGES, type Language } from './languages'
 import { readingTime, wordCount } from './reading'
 import { type EngineName, engineProblem } from './speech'
 import { colors } from './theme'
 import { GlassButton, Icon, icons, Segmented } from './ui'
 
-export type Setup = { script: string; language: Language; engine: EngineName; fontSize: number }
+export type Setup = {
+  script: string
+  language: Language
+  engine: EngineName
+  fontSize: number
+  /** Where the creator put the script box, or null for its usual place below the lens. */
+  box: Place | null
+}
 
 const SAMPLE = `Hello everyone and welcome back to my channel. Today I want to show you three simple tricks that will make your videos look professional.
 

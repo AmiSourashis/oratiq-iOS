@@ -22,6 +22,8 @@ type Props = {
   lineHeight: number
   /** Distance from the top of this view to the line being read. */
   readingLine: number
+  /** Whether the script ignores the finger, because the box is being moved. */
+  locked: boolean
   /** Called when the reader drags the script by hand. */
   onSeek(position: number): void
 }
@@ -29,7 +31,7 @@ type Props = {
 type Line = { start: number; y: number; height: number }
 
 export const ScriptView = memo(function ScriptView({
-  script, tokens, position, fontSize, lineHeight, readingLine, onSeek,
+  script, tokens, position, fontSize, lineHeight, readingLine, locked, onSeek,
 }: Props) {
   const scroll = useRef<ScrollViewInstance>(null)
   const [height, setHeight] = useState(0)
@@ -67,7 +69,12 @@ export const ScriptView = memo(function ScriptView({
     [paragraphs, readingLine],
   )
 
-  useEffect(() => scrollToOffset(scrollOffset, true), [scrollOffset, scrollToOffset])
+  // A lock can cut a drag short, and the phone may never report its end.
+  useEffect(() => {
+    if (locked) dragging.current = false
+  }, [locked])
+
+  useEffect(() => scrollToOffset(scrollOffset, true), [scrollOffset, scrollToOffset, locked])
 
   const onTextLayout = (index: number) => (event: TextLayoutEvent) => {
     let start = 0
@@ -115,6 +122,7 @@ export const ScriptView = memo(function ScriptView({
     >
       <ScrollView
         ref={scroll}
+        scrollEnabled={!locked}
         showsVerticalScrollIndicator={false}
         contentContainerStyle={{ paddingTop: readingLine, paddingBottom: height }}
         onScrollBeginDrag={() => {

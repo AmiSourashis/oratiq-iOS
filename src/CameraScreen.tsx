@@ -20,6 +20,7 @@ import {
 } from 'react-native-vision-camera'
 import ScriptAudio from '../modules/script-audio'
 import { ScriptAligner } from './aligner'
+import { boundsOf, clampPlace, CONTROLS_GAP, type Place } from './boxPlace'
 import { Dial } from './camera/Dial'
 import { FocusLayer } from './camera/FocusLayer'
 import { LensPicker } from './camera/LensPicker'
@@ -29,12 +30,13 @@ import { EXPOSURE_LIMIT, useLook } from './camera/useLook'
 import { thud } from './haptics'
 import { Pacer } from './pacer'
 import type { Setup } from './ScriptScreen'
+import { ScriptBox } from './ScriptBox'
 import { ScriptView } from './ScriptView'
 import { startSpeech } from './speech'
 import { colors, SCRIPT_LINE } from './theme'
-import { Glass, GlassButton, icons, MAX_SCALE, Segmented, Toolbar, type ToolItem } from './ui'
+import { Glass, GlassButton, Icon, icons, MAX_SCALE, Segmented, Toolbar, type ToolItem } from './ui'
 
-type Props = { setup: Setup; onFontSize(size: number): void; onClose(): void }
+type Props = { setup: Setup; onFontSize(size: number): void; onMoveBox(place: Place | null): void; onClose(): void }
 type Phase = 'idle' | 'starting' | 'recording' | 'saving'
 type Tool = 'text' | 'exposure' | 'format' | 'voice'
 
@@ -42,6 +44,8 @@ const RATES = [24, 30, 60]
 /** Larger text would break long words in the script box. */
 const MAX_TEXT = 40
 const BOX_PADDING = 16
+/** Height of the AE/AF LOCK label with the space around it. */
+const LOCK_SPACE = 52
 const GALLERY = Platform.OS === 'ios' ? 'Photos' : 'your gallery'
 
 /** Native errors can carry a whole stack trace after the first line. */
@@ -79,7 +83,7 @@ export function CameraScreen(props: Props) {
   return <Studio {...props} />
 }
 
-function Studio({ setup, onFontSize, onClose }: Props) {
+function Studio({ setup, onFontSize, onMoveBox, onClose }: Props) {
   useKeepAwake()
   const insets = useSafeAreaInsets()
   const screen = useWindowDimensions()
@@ -93,6 +97,9 @@ function Studio({ setup, onFontSize, onClose }: Props) {
   const [rate, setRate] = useState(30)
   const [tool, setTool] = useState<Tool | null>(null)
   const [phase, setPhase] = useState<Phase>('idle')
+  const [moving, setMoving] = useState(false)
+  /** Where the camera controls begin, once they have been laid out. */
+  const [controlsTop, setControlsTop] = useState<number | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
   const [heard, setHeard] = useState('')
   const [sound, setSound] = useState({ seconds: 0, level: 0 })
@@ -168,17 +175,24 @@ function Studio({ setup, onFontSize, onClose }: Props) {
     onClose()
   }, [reset, onClose])
 
+  // Closes any open tool, so that the box can also go where the tool was.
+  const hold = useCallback(() => {
+    setTool(null)
+    setMoving(true)
+  }, [])
+
   // Android's back gesture returns to the script, and never interrupts a take.
   useEffect(() => {
     const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
-      if (phase === 'idle') {
+      if (moving) setMoving(false)
+      else if (phase === 'idle') {
         if (tool != null) setTool(null)
         else leave()
       }
       return true
     })
     return () => subscription.remove()
-  }, [phase, tool, leave])
+  }, [moving, phase, tool, leave])
 
   // iPhones turn the light off in the background and leave it off.
   useEffect(() => {
@@ -213,6 +227,7 @@ function Studio({ setup, onFontSize, onClose }: Props) {
     thud()
     setPhase('starting')
     setTool(null)
+    setMoving(false)
     setNotice(null)
     setHeard('')
     setSound({ seconds: 0, level: 0 })
@@ -299,9 +314,33 @@ function Studio({ setup, onFontSize, onClose }: Props) {
   const lensBottom = Math.max(insets.top, StatusBar.currentHeight ?? 0)
   const boxTop = Platform.OS === 'ios' ? Math.max(8, lensBottom - 5) : lensBottom + 6
   // Whole lines only, so that no line is cut in half at the bottom.
-  const lines = Math.max(3, Math.floor((screen.height * 0.3) / lineHeight))
+  // On a small phone, tall controls leave room for fewer lines.
+  const free = (controlsTop ?? screen.height) - CONTROLS_GAP - boxTop - BOX_PADDING * 2
+  const lines = Math.max(2, Math.min(Math.max(3, Math.floor((screen.height * 0.3) / lineHeight)), Math.floor(free / lineHeight)))
   const boxHeight = lines * lineHeight + BOX_PADDING * 2
-  const pick = (next: Tool) => setTool((current) => (current === next ? null : next))
+  const boxWidth = Math.round(screen.width * 0.7)
+  const home = { x: Math.round((screen.width - boxWidth) / 2), y: boxTop }
+  const bounds = boundsOf({
+    screenWidth: screen.width,
+    boxWidth,
+    boxHeight,
+    top: boxTop,
+    bottom: controlsTop ?? screen.height,
+    left: insets.left,
+    right: insets.right,
+  })
+  const box = clampPlace(setup.box ?? home, bounds)
+  // Below the script if there is room, else above it, else inside its lower edge.
+  const lockPlace =
+    box.y + boxHeight + LOCK_SPACE <= (controlsTop ?? screen.height)
+      ? { top: boxHeight + 12 }
+      : box.y - LOCK_SPACE >= lensBottom
+        ? { bottom: boxHeight + 12 }
+        : { bottom: 8 }
+  const pick = (next: Tool) => {
+    setMoving(false)
+    setTool((current) => (current === next ? null : next))
+  }
 
   const quality = `${uses4k ? '4K' : 'HD'} ${fps}`
   const tools: ToolItem[] = [
@@ -370,21 +409,9 @@ function Studio({ setup, onFontSize, onClose }: Props) {
         </View>
       )}
 
-      <Glass style={[styles.script, { width: Math.round(screen.width * 0.7), height: boxHeight, marginTop: boxTop }]}>
-        <ScriptView
-          script={setup.script}
-          tokens={aligner.tokens}
-          position={position}
-          fontSize={fontSize}
-          lineHeight={lineHeight}
-          readingLine={0}
-          onSeek={seek}
-        />
-      </Glass>
-      {look.focus?.locked && (
-        <View style={styles.lock} pointerEvents="none">
-          <Text maxFontSizeMultiplier={MAX_SCALE} style={styles.lockLabel}>AE/AF LOCK</Text>
-        </View>
+      {moving && (
+        // A tap on the picture ends the moving, and must not also set the focus.
+        <Pressable accessible={false} style={StyleSheet.absoluteFill} onPress={() => setMoving(false)} />
       )}
 
       <LinearGradient
@@ -392,18 +419,55 @@ function Studio({ setup, onFontSize, onClose }: Props) {
         colors={['rgba(0,0,0,0)', 'rgba(0,0,0,0.55)']}
         style={[styles.bottomShade, { height: insets.bottom + 200 }]}
       />
-      <View style={[styles.controls, { paddingBottom: insets.bottom + 12 }]} pointerEvents="box-none">
+      {controlsTop != null && (
+        <ScriptBox
+          style={styles.script}
+          width={boxWidth}
+          height={boxHeight}
+          bounds={bounds}
+          home={home}
+          place={setup.box}
+          moving={moving}
+          onHold={hold}
+          onPlace={onMoveBox}
+        >
+          <Glass style={[styles.script, styles.scriptPanel]}>
+            <ScriptView
+              script={setup.script}
+              tokens={aligner.tokens}
+              position={position}
+              fontSize={fontSize}
+              lineHeight={lineHeight}
+              readingLine={0}
+              locked={moving}
+              onSeek={seek}
+            />
+          </Glass>
+          {idle && position > 0 && !moving && (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Back to the start of the script"
+              hitSlop={8}
+              onPress={() => seek(0)}
+              style={({ pressed }) => [styles.toTop, pressed && styles.toTopPressed]}
+            >
+              <Icon name={icons.top} size={16} color="#000000" />
+            </Pressable>
+          )}
+          {look.focus?.locked && !moving && (
+            <View style={[styles.lock, lockPlace]} pointerEvents="none">
+              <Text maxFontSizeMultiplier={MAX_SCALE} style={styles.lockLabel}>AE/AF LOCK</Text>
+            </View>
+          )}
+        </ScriptBox>
+      )}
+      <View style={[styles.controls, { paddingBottom: insets.bottom + 12 }]} pointerEvents="box-none" onLayout={(e) => setControlsTop(e.nativeEvent.layout.y)}>
         {notice != null && (
           <Pressable accessibilityRole="button" accessibilityHint="Hides this message" onPress={() => setNotice(null)}>
             <Glass style={styles.notice}>
               <Text maxFontSizeMultiplier={1.6} style={styles.noticeText}>{notice}</Text>
             </Glass>
           </Pressable>
-        )}
-        {idle && position > 0 && tool == null && (
-          <GlassButton label="Back to the start of the script" size={40} onPress={() => seek(0)}>
-            Back to Start
-          </GlassButton>
         )}
         {recording && <Timer />}
         {tool == null && look.lenses != null && look.lenses.stops.length > 1 && (facing === 'back' || Platform.OS === 'android') && (
@@ -460,7 +524,8 @@ function Studio({ setup, onFontSize, onClose }: Props) {
           </View>
           <RecordButton recording={recording} disabled={device == null || !(recording || (idle && ready))} onPress={recording ? stop : start} />
           <View style={styles.side}>
-            {idle && (
+            {moving && <GlassButton label="Finish moving the script" icon={icons.done} size={52} selected onPress={() => setMoving(false)} />}
+            {idle && !moving && (
               <GlassButton
                 label={facing === 'front' ? 'Use the back camera' : 'Use the front camera'}
                 icon={icons.flip}
@@ -486,9 +551,13 @@ const styles = StyleSheet.create({
   centred: { alignItems: 'center', justifyContent: 'center', gap: 16, padding: 32 },
   message: { color: colors.text, fontSize: 17, lineHeight: 24, textAlign: 'center' },
   // Narrow, so the eyes do not visibly move from side to side.
-  script: { alignSelf: 'center', borderRadius: 30, borderCurve: 'continuous', overflow: 'hidden', padding: BOX_PADDING },
+  script: { borderRadius: 30, borderCurve: 'continuous' },
+  scriptPanel: { flex: 1, overflow: 'hidden', padding: BOX_PADDING },
+  // White with a dark rim, so it stands out from the script behind it.
+  toTop: { position: 'absolute', right: 8, bottom: 8, width: 34, height: 34, borderRadius: 17, borderWidth: 2, borderColor: '#3A3A3C', alignItems: 'center', justifyContent: 'center', backgroundColor: '#FFFFFF' },
+  toTopPressed: { backgroundColor: '#C7C7CC' },
   bottomShade: { position: 'absolute', bottom: 0, left: 0, right: 0 },
-  lock: { alignSelf: 'center', marginTop: 12, borderRadius: 6, paddingHorizontal: 10, paddingVertical: 4, backgroundColor: colors.active },
+  lock: { position: 'absolute', alignSelf: 'center', borderRadius: 6, paddingHorizontal: 10, paddingVertical: 4, backgroundColor: colors.active },
   lockLabel: { color: '#000000', fontSize: 14, fontWeight: '600' },
   controls: { position: 'absolute', left: 0, right: 0, bottom: 0, alignItems: 'center', gap: 14, paddingHorizontal: 16 },
   notice: { borderRadius: 22, paddingHorizontal: 18, paddingVertical: 11, maxWidth: 340 },
