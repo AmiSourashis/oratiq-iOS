@@ -20,7 +20,7 @@ import {
 } from 'react-native-vision-camera'
 import ScriptAudio from '../modules/script-audio'
 import { ScriptAligner } from './aligner'
-import { boundsOf, clampPlace, CONTROLS_GAP, type Place } from './boxPlace'
+import { type Area, clampPlace, CONTROLS_GAP, EDGE, homeOf, linesIn, MIN_LINES, placeFor, type SavedPlace, type Size, type SizeRules } from './boxPlace'
 import { Dial } from './camera/Dial'
 import { FocusLayer } from './camera/FocusLayer'
 import { LensPicker } from './camera/LensPicker'
@@ -36,7 +36,13 @@ import { startSpeech } from './speech'
 import { colors, SCRIPT_LINE } from './theme'
 import { Glass, GlassButton, Icon, icons, MAX_SCALE, Segmented, Toolbar, type ToolItem } from './ui'
 
-type Props = { setup: Setup; onFontSize(size: number): void; onMoveBox(place: Place | null): void; onClose(): void }
+type Props = {
+  setup: Setup
+  onFontSize(size: number): void
+  onMoveBox(place: SavedPlace | null): void
+  onResizeBox(size: Size): void
+  onClose(): void
+}
 type Phase = 'idle' | 'starting' | 'recording' | 'saving'
 type Tool = 'text' | 'exposure' | 'format' | 'voice'
 
@@ -44,6 +50,8 @@ const RATES = [24, 30, 60]
 /** Larger text would break long words in the script box. */
 const MAX_TEXT = 40
 const BOX_PADDING = 16
+/** Usual width of the script box, as a part of the screen. Narrow, so the eyes do not visibly move from side to side. */
+const BOX_WIDTH = 0.7
 /** Height of the AE/AF LOCK label with the space around it. */
 const LOCK_SPACE = 52
 const GALLERY = Platform.OS === 'ios' ? 'Photos' : 'your gallery'
@@ -83,7 +91,7 @@ export function CameraScreen(props: Props) {
   return <Studio {...props} />
 }
 
-function Studio({ setup, onFontSize, onMoveBox, onClose }: Props) {
+function Studio({ setup, onFontSize, onMoveBox, onResizeBox, onClose }: Props) {
   useKeepAwake()
   const insets = useSafeAreaInsets()
   const screen = useWindowDimensions()
@@ -97,7 +105,7 @@ function Studio({ setup, onFontSize, onMoveBox, onClose }: Props) {
   const [rate, setRate] = useState(30)
   const [tool, setTool] = useState<Tool | null>(null)
   const [phase, setPhase] = useState<Phase>('idle')
-  const [moving, setMoving] = useState(false)
+  const [editing, setEditing] = useState(false)
   /** Where the camera controls begin, once they have been laid out. */
   const [controlsTop, setControlsTop] = useState<number | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
@@ -178,13 +186,13 @@ function Studio({ setup, onFontSize, onMoveBox, onClose }: Props) {
   // Closes any open tool, so that the box can also go where the tool was.
   const hold = useCallback(() => {
     setTool(null)
-    setMoving(true)
+    setEditing(true)
   }, [])
 
   // Android's back gesture returns to the script, and never interrupts a take.
   useEffect(() => {
     const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
-      if (moving) setMoving(false)
+      if (editing) setEditing(false)
       else if (phase === 'idle') {
         if (tool != null) setTool(null)
         else leave()
@@ -192,7 +200,7 @@ function Studio({ setup, onFontSize, onMoveBox, onClose }: Props) {
       return true
     })
     return () => subscription.remove()
-  }, [moving, phase, tool, leave])
+  }, [editing, phase, tool, leave])
 
   // iPhones turn the light off in the background and leave it off.
   useEffect(() => {
@@ -227,7 +235,7 @@ function Studio({ setup, onFontSize, onMoveBox, onClose }: Props) {
     thud()
     setPhase('starting')
     setTool(null)
-    setMoving(false)
+    setEditing(false)
     setNotice(null)
     setHeard('')
     setSound({ seconds: 0, level: 0 })
@@ -313,32 +321,45 @@ function Studio({ setup, onFontSize, onMoveBox, onClose }: Props) {
   // On iPhones the safe area already leaves some space below the lens.
   const lensBottom = Math.max(insets.top, StatusBar.currentHeight ?? 0)
   const boxTop = Platform.OS === 'ios' ? Math.max(8, lensBottom - 5) : lensBottom + 6
-  // Whole lines only, so that no line is cut in half at the bottom.
-  // On a small phone, tall controls leave room for fewer lines.
-  const free = (controlsTop ?? screen.height) - CONTROLS_GAP - boxTop - BOX_PADDING * 2
-  const lines = Math.max(2, Math.min(Math.max(3, Math.floor((screen.height * 0.3) / lineHeight)), Math.floor(free / lineHeight)))
-  const boxHeight = lines * lineHeight + BOX_PADDING * 2
-  const boxWidth = Math.round(screen.width * 0.7)
-  const home = { x: Math.round((screen.width - boxWidth) / 2), y: boxTop }
-  const bounds = boundsOf({
-    screenWidth: screen.width,
-    boxWidth,
-    boxHeight,
+  const area: Area = {
+    left: insets.left + EDGE,
+    right: screen.width - insets.right - EDGE,
     top: boxTop,
-    bottom: controlsTop ?? screen.height,
-    left: insets.left,
-    right: insets.right,
-  })
-  const box = clampPlace(setup.box ?? home, bounds)
+    bottom: (controlsTop ?? screen.height) - CONTROLS_GAP,
+  }
+  const share = (part: number) => Math.round(screen.width * part)
+  // Letters of small text are a little wider for their size.
+  const textWidth = Math.ceil(((share(BOX_WIDTH) - BOX_PADDING * 2) * fontSize) / MAX_TEXT) + 4
+  const sizeRules: SizeRules = {
+    // Larger text needs a wider box, or long words would break.
+    minWidth: Math.min(share(BOX_WIDTH), Math.max(share(0.4), textWidth + BOX_PADDING * 2)),
+    widths: [share(0.5), share(BOX_WIDTH), share(0.85)],
+    lineHeight,
+    padding: BOX_PADDING,
+  }
+  // On a small phone, tall controls leave room for fewer lines.
+  const lines = Math.max(
+    MIN_LINES,
+    Math.min(
+      setup.boxSize != null ? linesIn(setup.boxSize.height, sizeRules) : Math.max(3, Math.floor((screen.height * 0.3) / lineHeight)),
+      linesIn(area.bottom - area.top, sizeRules),
+    ),
+  )
+  const boxSize: Size = {
+    width: Math.min(area.right - area.left, Math.max(sizeRules.minWidth, setup.boxSize?.width ?? share(BOX_WIDTH))),
+    height: lines * lineHeight + BOX_PADDING * 2,
+  }
+  const place = setup.box != null ? placeFor(setup.box, boxSize) : null
+  const box = clampPlace(place ?? homeOf(area, boxSize), area, boxSize)
   // Below the script if there is room, else above it, else inside its lower edge.
   const lockPlace =
-    box.y + boxHeight + LOCK_SPACE <= (controlsTop ?? screen.height)
-      ? { top: boxHeight + 12 }
+    box.y + boxSize.height + LOCK_SPACE <= (controlsTop ?? screen.height)
+      ? { top: boxSize.height + 12 }
       : box.y - LOCK_SPACE >= lensBottom
-        ? { bottom: boxHeight + 12 }
-        : { bottom: 8 }
+        ? { bottom: boxSize.height + 12 }
+        : { bottom: idle && position > 0 ? 50 : 8 }
   const pick = (next: Tool) => {
-    setMoving(false)
+    setEditing(false)
     setTool((current) => (current === next ? null : next))
   }
 
@@ -409,9 +430,9 @@ function Studio({ setup, onFontSize, onMoveBox, onClose }: Props) {
         </View>
       )}
 
-      {moving && (
-        // A tap on the picture ends the moving, and must not also set the focus.
-        <Pressable accessible={false} style={StyleSheet.absoluteFill} onPress={() => setMoving(false)} />
+      {editing && (
+        // A tap on the picture ends the editing, and must not also set the focus.
+        <Pressable accessible={false} style={StyleSheet.absoluteFill} onPress={() => setEditing(false)} />
       )}
 
       <LinearGradient
@@ -422,14 +443,14 @@ function Studio({ setup, onFontSize, onMoveBox, onClose }: Props) {
       {controlsTop != null && (
         <ScriptBox
           style={styles.script}
-          width={boxWidth}
-          height={boxHeight}
-          bounds={bounds}
-          home={home}
-          place={setup.box}
-          moving={moving}
+          size={boxSize}
+          sizeRules={sizeRules}
+          area={area}
+          place={place}
+          editing={editing}
           onHold={hold}
-          onPlace={onMoveBox}
+          onMove={onMoveBox}
+          onResize={onResizeBox}
         >
           <Glass style={[styles.script, styles.scriptPanel]}>
             <ScriptView
@@ -439,11 +460,11 @@ function Studio({ setup, onFontSize, onMoveBox, onClose }: Props) {
               fontSize={fontSize}
               lineHeight={lineHeight}
               readingLine={0}
-              locked={moving}
+              locked={editing}
               onSeek={seek}
             />
           </Glass>
-          {idle && position > 0 && !moving && (
+          {idle && position > 0 && !editing && (
             <Pressable
               accessibilityRole="button"
               accessibilityLabel="Back to the start of the script"
@@ -454,7 +475,7 @@ function Studio({ setup, onFontSize, onMoveBox, onClose }: Props) {
               <Icon name={icons.top} size={16} color="#000000" />
             </Pressable>
           )}
-          {look.focus?.locked && !moving && (
+          {look.focus?.locked && !editing && (
             <View style={[styles.lock, lockPlace]} pointerEvents="none">
               <Text maxFontSizeMultiplier={MAX_SCALE} style={styles.lockLabel}>AE/AF LOCK</Text>
             </View>
@@ -524,8 +545,8 @@ function Studio({ setup, onFontSize, onMoveBox, onClose }: Props) {
           </View>
           <RecordButton recording={recording} disabled={device == null || !(recording || (idle && ready))} onPress={recording ? stop : start} />
           <View style={styles.side}>
-            {moving && <GlassButton label="Finish moving the script" icon={icons.done} size={52} selected onPress={() => setMoving(false)} />}
-            {idle && !moving && (
+            {editing && <GlassButton label="Finish changing the script box" icon={icons.done} size={52} selected onPress={() => setEditing(false)} />}
+            {idle && !editing && (
               <GlassButton
                 label={facing === 'front' ? 'Use the back camera' : 'Use the front camera'}
                 icon={icons.flip}
@@ -550,7 +571,6 @@ const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.background },
   centred: { alignItems: 'center', justifyContent: 'center', gap: 16, padding: 32 },
   message: { color: colors.text, fontSize: 17, lineHeight: 24, textAlign: 'center' },
-  // Narrow, so the eyes do not visibly move from side to side.
   script: { borderRadius: 30, borderCurve: 'continuous' },
   scriptPanel: { flex: 1, overflow: 'hidden', padding: BOX_PADDING },
   // White with a dark rim, so it stands out from the script behind it.

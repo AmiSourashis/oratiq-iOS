@@ -1,8 +1,8 @@
 import { File, Paths } from 'expo-file-system'
-import type { Place } from './boxPlace'
+import type { SavedPlace, Size } from './boxPlace'
 
 /** What the creator left behind, kept on this phone only. */
-export type Saved = { script?: string; language?: string; fontSize?: number; box?: Place | null }
+export type Saved = { script?: string; language?: string; fontSize?: number; box?: SavedPlace | null; boxSize?: Size | null }
 
 const file = () => new File(Paths.document, 'teleprompter.json')
 
